@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulation JMS</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  main { max-width: 1320px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 24px; margin: 0; }
+  .intro { margin: 4px 0 18px; color: var(--muted); }
+  button { font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px;
+           padding: 10px 16px; border: 1px solid var(--accent); background: #fff;
+           color: var(--accent); }
+  .scenarios { display: flex; flex-wrap: wrap; gap: 10px; }
+  .scenarios button { background: var(--accent); color: #fff; }
+  button:disabled { opacity: .55; cursor: default; }
+  #offline { color: var(--urgent); font-weight: 600; }
+  #now { background: var(--panel); border-radius: 8px; padding: 14px 18px; margin: 18px 0;
+         font-size: 18px; min-height: 57px; }
+  .flow { display: grid; gap: 40px; align-items: stretch;
+          grid-template-columns: 130px minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, .9fr) minmax(0, 1.15fr); }
+  .stage { position: relative; min-width: 0; }
+  .stage:not(:last-child)::after { content: "→"; position: absolute; right: -33px; top: 150px;
+          font-size: 26px; line-height: 1; color: var(--accent); }
+  .stage h2 { font-size: 16px; margin: 0; }
+  .role { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+  .box { background: var(--panel); border-radius: 8px; padding: 12px; min-height: 300px; }
+  .split { display: grid; gap: 14px; }
+  .split .box { min-height: 143px; }
+  .station-head { display: flex; justify-content: space-between; align-items: center; gap: 8px;
+          margin-bottom: 8px; }
+  .station-head button { padding: 4px 10px; font-size: 13px; }
+  .off { background: #f6dfdd; }
+  .off-note { color: var(--urgent); font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+  .waiter { font-size: 14px; }
+  .chip { border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; font-size: 14px;
+          line-height: 1.35; position: relative; }
+  .chip.CUISINE { background: var(--kitchen); } .chip.BAR { background: var(--bar); }
+  .chip b { display: flex; justify-content: space-between; gap: 6px; }
+  .chip .tag { color: var(--urgent); }
+  .bar { height: 5px; border-radius: 3px; background: rgba(0, 0, 0, .14); margin-top: 7px;
+         overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--work); transform-origin: left; }
+  .event { font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .order { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
+  .order p { margin: 0 0 8px; font-weight: 600; font-size: 14px; }
+  .order button { width: 100%; padding: 7px; }
+  .empty { color: var(--muted); font-size: 14px; margin: 0; }
+  .history { margin-top: 26px; }
+  .history h2 { font-size: 17px; margin: 0 0 8px; }
+  .history ol { list-style: none; margin: 0; padding: 0; }
+  .history li { padding: 8px 0; border-top: 1px solid var(--line); }
+  a.term { color: var(--accent); font-weight: 600; white-space: nowrap; }
+  @media (max-width: 960px) {
+    main { padding: 16px; }
+    .flow { grid-template-columns: minmax(0, 1fr); gap: 38px; }
+    .stage:not(:last-child)::after { content: "↓"; right: auto; left: 50%; top: auto; bottom: -32px; }
+    .box { min-height: 74px; } .split .box { min-height: 74px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <strong>Commandes du restaurant</strong>
+  <nav aria-label="Pages">
+    <a href="/" aria-current="page">Simulation</a>
+    <a href="/commandes">Prise de commande</a>
+    <a href="/documentation">Documentation</a>
+  </nav>
+</header>
+<main>
+  <h1>Simulation : le trajet d'une commande</h1>
+  <p class="intro">Choisissez un scénario et suivez les bons. Les messages passent réellement par JMS.</p>
+  <div class="scenarios">
+    <button data-scenario="simple">1. Commande simple</button>
+    <button data-scenario="urgent">2. Commande urgente</button>
+    <button data-scenario="failure">3. Panne de la cuisine</button>
+  </div>
+  <p id="offline" role="alert" hidden>Connexion perdue : vérifiez que le programme tourne toujours.</p>
+  <p id="now" role="status">Commencez par la commande simple.</p>
+
+  <div class="flow">
+    <section class="stage">
+      <h2>Serveur</h2><p class="role">Producteur</p>
+      <div class="box waiter" id="waiter">Il envoie la commande, puis s'occupe d'une autre table.</div>
+    </section>
+    <section class="stage">
+      <h2>File des bons</h2><p class="role">Queue JMS</p>
+      <div class="box" id="queue"></div>
+    </section>
+    <section class="stage">
+      <h2>Postes</h2><p class="role">Consommateurs</p>
+      <div class="split">
+        <div class="box" id="box-CUISINE">
+          <div class="station-head"><strong>Cuisine</strong><button data-station="CUISINE">Arrêter</button></div>
+          <p class="off-note" hidden>À l'arrêt</p><div id="CUISINE"></div>
+        </div>
+        <div class="box" id="box-BAR">
+          <div class="station-head"><strong>Bar</strong><button data-station="BAR">Arrêter</button></div>
+          <p class="off-note" hidden>À l'arrêt</p><div id="BAR"></div>
+        </div>
+      </div>
+    </section>
+    <section class="stage">
+      <h2>Annonces</h2><p class="role">Topic JMS</p>
+      <div class="box" id="topic"><p class="empty">Aucune annonce</p></div>
+    </section>
+    <section class="stage">
+      <h2>Salle</h2><p class="role">Abonné</p>
+      <div class="box" id="room"></div>
+    </section>
+  </div>
+
+  <section class="history">
+    <h2>Ce qui s'est passé</h2>
+    <ol id="log"><li class="empty">Rien pour l'instant</li></ol>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = { CUISINE: 'la cuisine', BAR: 'le bar' };
+const STEP = { RECUE: 0, EN_PREPARATION: 1, PRETE: 2 };
+const DWELL = 1300;   // temps minimum passé à chaque étape, pour que l'œil puisse suivre
+const MOVE = 800;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const orders = new Map();   // commandes affichées
+let stations = {};
+let firstLoad = true;
+let nextTable = 1;
+
+const cap = text => text[0].toUpperCase() + text.slice(1);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+async function api(path, method, body) {
+  const response = await fetch(path, method && {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body)
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+/** Raconte une étape ; le terme renvoie à sa définition dans la documentation. */
+function tell(text, term, anchor) {
+  const link = () => {
+    const a = el('a', 'term', term);
+    a.href = '/documentation#' + anchor;
+    return a;
+  };
+  $('now').replaceChildren(text + ' Notion : ', link());
+  const row = el('li');
+  row.append(text + ' ', link());
+  $('log').querySelector('.empty')?.remove();
+  $('log').prepend(row);
+  while ($('log').children.length > 12) $('log').lastChild.remove();
+}
+
+function announce(text) {
+  $('topic').querySelector('.empty')?.remove();
+  $('topic').prepend(el('div', 'event', text));
+  while ($('topic').children.length > 7) $('topic').lastChild.remove();
+}
+
+/** Déplace un bon vers sa nouvelle case en animant le trajet. */
+function move(chip, target, before) {
+  const start = (chip.node.isConnected ? chip.node : $('waiter')).getBoundingClientRect();
+  target.insertBefore(chip.node, before || null);
+  if (calm || firstLoad) return;
+  const end = chip.node.getBoundingClientRect();
+  chip.node.style.zIndex = 5;
+  chip.node.animate(
+    [{ transform: `translate(${start.left - end.left}px, ${start.top - end.top}px)` },
+     { transform: 'none' }],
+    { duration: MOVE, easing: 'ease-in-out' }
+  ).onfinish = () => { chip.node.style.zIndex = ''; };
+}
+
+function createChip(order, station) {
+  const node = el('div', 'chip ' + station);
+  const title = el('b', '', 'Table ' + order.table);
+  if (order.urgent) title.append(el('span', 'tag', 'Urgent'));
+  node.append(title);
+  order.lines.filter(l => l.station === station)
+    .forEach(l => node.append(el('div', '', l.quantity + ' × ' + l.label)));
+  return { node, station, order, shown: -1, target: 0, nextAt: 0 };
+}
+
+function toQueue(chip) {
+  chip.node.querySelector('.bar')?.remove();
+  // Même ordre que le broker : les bons urgents d'abord, puis les plus anciens
+  const after = [...$('queue').querySelectorAll('.chip')].map(n => n.chip).find(other =>
+    chip.order.urgent !== other.order.urgent ? chip.order.urgent
+      : chip.order.placedAt < other.order.placedAt);
+  chip.node.chip = chip;
+  move(chip, $('queue'), after?.node);
+}
+
+function toStation(chip) {
+  const overtakes = chip.order.urgent && [...$('queue').querySelectorAll('.chip')]
+    .some(n => n.chip !== chip && n.chip.station === chip.station
+      && n.chip.order.placedAt < chip.order.placedAt);
+  const progress = el('div', 'bar');
+  const fill = el('i');
+  progress.append(fill);
+  chip.node.append(progress);
+  move(chip, $(chip.station));
+  fill.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
+    { duration: stations[chip.station].preparationMillis, fill: 'forwards' });
+  if (firstLoad) return;
+  if (overtakes) {
+    tell(`${cap(NAMES[chip.station])} prend d'abord la table ${chip.order.table} : son bon est urgent, il passe devant.`,
+      'priorité', 'priorite');
+  } else {
+    tell(`${cap(NAMES[chip.station])} prend le bon de la table ${chip.order.table}. Il ne peut aller qu'à ce poste.`,
+      'sélecteur', 'selecteur');
+  }
+}
+
+function toRoom(chip) {
+  const order = chip.order;
+  chip.node.querySelector('.bar')?.remove();
+  if (!order.card) {
+    order.card = el('div', 'order');
+    order.note = el('p');
+    order.card.append(order.note);
+    $('room').append(order.card);
+  }
+  move(chip, order.card);
+  const missing = order.chips.filter(c => c.shown < 2);
+  if (!firstLoad) {
+    announce(`Table ${order.table} : ${NAMES[chip.station]} a fini`);
+    tell(`${cap(NAMES[chip.station])} annonce que sa part de la table ${order.table} est prête. Tous les abonnés sont prévenus.`,
+      'topic', 'topic');
+  }
+  if (missing.length) {
+    order.note.textContent = 'Attend ' + missing.map(c => NAMES[c.station]).join(' et ');
+    return;
+  }
+  order.note.textContent = 'Commande complète';
+  const serve = el('button', '', 'Servir la table ' + order.table);
+  serve.onclick = () => run(serve, () => api('/api/orders/' + order.id, 'DELETE'));
+  order.card.append(serve);
+}
+
+function addOrder(data) {
+  const order = { ...data, card: null };
+  order.chips = Object.keys(data.stations).map(station => createChip(order, station));
+  orders.set(order.id, order);
+  const count = order.chips.length;
+  if (!firstLoad) {
+    tell(`Le serveur envoie la commande de la table ${order.table} : `
+      + (count > 1 ? `${count} bons entrent dans la file, un par poste.` : 'un bon entre dans la file.'),
+      'queue', 'queue');
+  }
+}
+
+/** Fait avancer chaque bon d'une étape au plus, même si le serveur a pris de l'avance. */
+function advance() {
+  const now = performance.now();
+  for (const order of orders.values()) {
+    for (const chip of order.chips) {
+      if (chip.target < chip.shown) {
+        chip.shown = 0;
+        chip.nextAt = now + DWELL;
+        toQueue(chip);
+        tell(`Le bon de la table ${order.table} n'était pas terminé : il retourne dans la file.`,
+          'transaction', 'transaction');
+      }
+      while (chip.shown < chip.target && (firstLoad || now >= chip.nextAt)) {
+        chip.shown++;
+        chip.nextAt = now + DWELL;
+        [toQueue, toStation, toRoom][chip.shown](chip);
+      }
+    }
+  }
+  for (const id of ['queue', 'room']) {
+    const empty = $(id).querySelector('.empty');
+    const busy = $(id).querySelector('.chip');
+    if (busy) empty?.remove();
+    else if (!empty) $(id).append(el('p', 'empty', id === 'queue' ? 'File vide' : 'Rien à servir'));
+  }
+}
+
+function showStations(current) {
+  for (const [code, station] of Object.entries(current)) {
+    const box = $('box-' + code);
+    box.classList.toggle('off', !station.running);
+    box.querySelector('.off-note').hidden = station.running;
+    box.querySelector('button').textContent = station.running ? 'Arrêter' : 'Redémarrer';
+    if (!firstLoad && stations[code].running !== station.running) {
+      if (station.running) {
+        tell(`${cap(NAMES[code])} redémarre et reprend les bons qui l'attendaient.`,
+          'asynchronisme', 'asynchrone');
+      } else {
+        tell(`${cap(NAMES[code])} est à l'arrêt. Les nouveaux bons l'attendent dans la file, rien n'est perdu.`,
+          'asynchronisme', 'asynchrone');
+      }
+    }
+  }
+  stations = current;
+}
+
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    const state = await api('/api/state');
+    $('offline').hidden = true;
+    showStations(state.stations);
+    const present = new Set(state.orders.map(o => o.id));
+    for (const [id, order] of orders) {
+      if (present.has(id)) continue;
+      order.chips.forEach(c => c.node.remove());
+      order.card?.remove();
+      orders.delete(id);
+    }
+    for (const data of state.orders) {
+      if (!orders.has(data.id)) addOrder(data);
+      for (const chip of orders.get(data.id).chips) chip.target = STEP[data.stations[chip.station]];
+    }
+    advance();
+    firstLoad = false;
+  } catch (e) {
+    $('offline').hidden = false;
+  } finally {
+    busy = false;
+  }
+}
+
+function send(items, urgent = false) {
+  const table = nextTable;
+  nextTable = nextTable % 20 + 1;
+  return api('/api/orders', 'POST', {
+    table, urgent, lines: Object.entries(items).map(([item, quantity]) => ({ item, quantity }))
+  });
+}
+
+const SCENARIOS = {
+  simple: () => send({ PIZZA: 2, JUS: 2 }),
+  urgent: async () => {
+    await send({ PIZZA: 1 });
+    await send({ BURGER: 1 });
+    await send({ SALADE: 1 }, true);
+  },
+  failure: async () => {
+    await api('/api/stations/CUISINE', 'PUT', { running: false });
+    await refresh();
+    await send({ BURGER: 1, EAU: 1 });
+  }
+};
+
+/** Exécute une action en bloquant son bouton, pour éviter les doubles clics. */
+async function run(button, action) {
+  button.disabled = true;
+  try {
+    await action();
+  } catch (e) {
+    $('now').textContent = 'Action impossible : ' + e.message;
+  }
+  await refresh();
+  button.disabled = false;
+}
+
+document.querySelectorAll('[data-scenario]').forEach(button => {
+  button.onclick = () => run(button, SCENARIOS[button.dataset.scenario]);
+});
+document.querySelectorAll('[data-station]').forEach(button => {
+  const code = button.dataset.station;
+  button.onclick = () => run(button, () =>
+    api('/api/stations/' + code, 'PUT', { running: !stations[code].running }));
+});
+
+refresh();
+setInterval(refresh, 300);
+</script>
+</body>
+</html>

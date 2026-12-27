@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentation du projet</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  html { scroll-padding-top: 16px; }
+  .page { max-width: 1120px; margin: 0 auto; padding: 32px 24px 64px; display: grid;
+          grid-template-columns: 230px minmax(0, 1fr); gap: 48px; align-items: start; }
+  .toc { position: sticky; top: 24px; font-size: 14px; }
+  .toc strong { display: block; margin-bottom: 6px; }
+  .toc ol { margin: 0; padding-left: 20px; }
+  .toc li { padding: 3px 0; }
+  .toc a, article a { color: var(--accent); padding: 0; }
+  .toc a:hover { background: none; text-decoration: underline; }
+  article { background: var(--panel); border-radius: 8px; padding: 40px 48px; }
+  article > * { max-width: 70ch; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0 0 20px; }
+  h2 { font-size: 22px; margin: 44px 0 12px; }
+  h3 { font-size: 17px; margin: 26px 0 6px; }
+  p, ul, ol { margin: 0 0 14px; }
+  .wide { max-width: none; overflow-x: auto; margin: 0 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  caption, figcaption { text-align: left; color: var(--muted); font-size: 14px; padding: 0 0 8px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 12px 9px 0;
+           border-bottom: 1px solid var(--line); }
+  dt { font-weight: 600; margin-top: 16px; }
+  dt span { font-weight: 400; color: var(--muted); }
+  dd { margin: 2px 0 0; }
+  dt:target, h3:target { background: #fff1c2; }
+  code { font: 14px Consolas, "Courier New", monospace; }
+  figure svg { min-width: 640px; width: 100%; height: auto; display: block; }
+  @media (max-width: 860px) {
+    .page { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 20px; }
+    .toc { position: static; } article { padding: 24px 20px; }
+  }
+  @media print { header, .toc { display: none; } .page { display: block; padding: 0; }
+    article { padding: 0; } body { background: #fff; } }
+</style>
+</head>
+<body>
+<header>
+  <strong>Commandes du restaurant</strong>
+  <nav aria-label="Pages">
+    <a href="/">Simulation</a>
+    <a href="/commandes">Prise de commande</a>
+    <a href="/documentation" aria-current="page">Documentation</a>
+  </nav>
+</header>
+<div class="page">
+<nav class="toc" aria-label="Sommaire" style="display:block">
+  <strong>Sommaire</strong>
+  <ol style="color:var(--muted)" id="toc"></ol>
+</nav>
+<article>
+<h1>Gestion des commandes d'un restaurant par messagerie asynchrone avec JMS</h1>
+
+<h3>Résumé</h3>
+<p>Ce projet étudie l'emploi d'une messagerie asynchrone pour coordonner les postes d'un restaurant. L'application, écrite en Java, transmet les commandes du serveur à la cuisine et au bar au moyen de l'interface JMS et du broker Apache ActiveMQ. Elle combine une file de messages, qui répartit le travail, et un sujet de diffusion, qui annonce l'avancement. Les essais montrent qu'un bon reste disponible lorsqu'un poste s'arrête en pleine préparation, et qu'une commande urgente est traitée avant les commandes en attente.</p>
+<p><strong>Mots-clés :</strong> JMS, messagerie asynchrone, file de messages, publication et abonnement, ActiveMQ, Java.</p>
+
+<h2 id="introduction">Introduction</h2>
+<h3>Contexte</h3>
+<p>Dans un restaurant, plusieurs personnes travaillent en même temps, à des rythmes différents. Le serveur prend une commande en quelques secondes, alors que sa préparation dure plusieurs minutes. S'il devait attendre la cuisine à chaque commande, le service serait bloqué.</p>
+<h3>Problématique</h3>
+<p>Comment transmettre les commandes entre des postes indépendants, sans que l'un attende l'autre et sans perdre de commande lorsqu'un poste s'arrête ?</p>
+<h3>Objectifs</h3>
+<ul>
+  <li>Séparer la prise de commande de la préparation.</li>
+  <li>Envoyer à chaque poste uniquement les articles qui le concernent.</li>
+  <li>Informer la salle de l'avancement de chaque commande.</li>
+  <li>Conserver les bons en cas d'arrêt d'un poste.</li>
+</ul>
+
+<h2 id="glossaire">Glossaire</h2>
+<p>Les termes ci-dessous sont définis d'abord de façon générale, puis dans le cadre du projet.</p>
+<dl>
+  <dt id="api">API <span>(Application Programming Interface)</span></dt>
+  <dd>Ensemble de fonctions qu'un programme met à la disposition d'autres programmes. JMS est une API : elle décrit ce que l'on peut faire, sans imposer le logiciel qui le réalise.</dd>
+  <dt id="jms">JMS <span>(Java Message Service)</span></dt>
+  <dd>API standard de Java pour créer, envoyer, recevoir et lire des messages. Le projet utilise la version 1.1.</dd>
+  <dt id="mom">Intergiciel à messages <span>(Message-Oriented Middleware)</span></dt>
+  <dd>Logiciel placé entre des applications pour acheminer leurs messages. Elles n'ont pas besoin de se connaître ni d'être actives au même moment.</dd>
+  <dt id="broker">Broker <span>(courtier de messages)</span></dt>
+  <dd>Serveur qui reçoit les messages, les conserve et les distribue. Ici, il s'agit d'Apache ActiveMQ, lancé directement par l'application.</dd>
+  <dt id="message">Message</dt>
+  <dd>Unité d'information échangée. Il comprend un en-tête (par exemple la priorité), des propriétés et un corps. Dans le projet, le corps est un texte au format JSON.</dd>
+  <dt id="producteur">Producteur</dt>
+  <dd>Programme qui envoie des messages. Ici, le serveur du restaurant.</dd>
+  <dt id="consommateur">Consommateur</dt>
+  <dd>Programme qui reçoit des messages et les traite. Ici, la cuisine et le bar.</dd>
+  <dt id="queue">Queue <span>(file de messages)</span></dt>
+  <dd>Destination dans laquelle chaque message est traité par un seul consommateur. Elle évite que deux cuisiniers préparent le même plat.</dd>
+  <dt id="topic">Topic <span>(sujet)</span></dt>
+  <dd>Destination dans laquelle chaque message est transmis à tous les abonnés. Elle sert à annoncer les changements de statut.</dd>
+  <dt id="abonne">Abonné</dt>
+  <dd>Programme inscrit à un topic. Avec un abonnement simple, il ne reçoit que les messages publiés pendant qu'il est connecté.</dd>
+  <dt id="asynchrone">Asynchronisme</dt>
+  <dd>Mode de communication dans lequel l'émetteur continue son travail sans attendre la réponse du destinataire. Le serveur peut donc prendre une autre commande pendant la préparation.</dd>
+  <dt id="couplage">Couplage faible</dt>
+  <dd>Situation dans laquelle un composant dépend peu des autres. Le serveur ne connaît pas la cuisine : il connaît seulement le nom de la file.</dd>
+  <dt id="selecteur">Sélecteur</dt>
+  <dd>Condition appliquée par le broker aux propriétés des messages. La cuisine demande <code>poste = 'CUISINE'</code> et ne reçoit que ses bons.</dd>
+  <dt id="priorite">Priorité</dt>
+  <dd>Valeur de 0 à 9 placée dans l'en-tête du message. Les bons normaux ont la priorité 4 et les bons urgents la priorité 9.</dd>
+  <dt id="transaction">Transaction</dt>
+  <dd>Groupe d'opérations validé en entier ou annulé en entier. Un bon n'est retiré définitivement de la file qu'une fois la préparation validée.</dd>
+  <dt id="acquittement">Acquittement</dt>
+  <dd>Confirmation, donnée au broker, qu'un message a été traité. Dans une session avec transaction, il a lieu lors de la validation (<code>commit</code>).</dd>
+  <dt id="dlq">File des messages en échec <span>(Dead Letter Queue)</span></dt>
+  <dd>File dans laquelle le broker range un message impossible à traiter, pour qu'il ne bloque pas les autres. Ici, il y est placé après trois essais.</dd>
+  <dt id="persistance">Persistance</dt>
+  <dd>Enregistrement des messages sur disque, afin qu'ils survivent à un redémarrage du broker.</dd>
+  <dt id="json">JSON <span>(JavaScript Object Notation)</span></dt>
+  <dd>Format de texte servant à représenter des données structurées, lisible par l'humain et par la plupart des langages.</dd>
+</dl>
+
+<h2 id="modeles">Les deux modèles de messagerie</h2>
+<p>JMS définit deux modèles de communication. Le projet emploie les deux, car ils répondent à des besoins différents.</p>
+<div class="wide"><table>
+  <caption>Tableau 1. Comparaison des deux modèles</caption>
+  <tr><th>Critère</th><th>Point à point (queue)</th><th>Publication et abonnement (topic)</th></tr>
+  <tr><td>Destinataire</td><td>Un seul consommateur</td><td>Tous les abonnés connectés</td></tr>
+  <tr><td>Destinataire absent</td><td>Le message attend</td><td>L'annonce est manquée, sauf abonnement durable</td></tr>
+  <tr><td>Usage dans le projet</td><td>Distribuer les bons</td><td>Annoncer les statuts</td></tr>
+  <tr><td>Nom de la destination</td><td><code>restaurant.bons</code></td><td><code>restaurant.statuts</code></td></tr>
+</table></div>
+
+<h2 id="besoins">Analyse des besoins</h2>
+<h3>Besoins fonctionnels</h3>
+<ol>
+  <li>Le serveur saisit une commande pour une table, normale ou urgente.</li>
+  <li>Le système découpe la commande en bons, un par poste concerné.</li>
+  <li>Chaque poste prépare ses bons et annonce son avancement.</li>
+  <li>La salle est avertie lorsque tous les bons d'une commande sont prêts.</li>
+</ol>
+<h3>Besoins non fonctionnels</h3>
+<ul>
+  <li><strong>Fiabilité :</strong> l'arrêt d'un poste ne doit pas faire disparaître un bon.</li>
+  <li><strong>Extensibilité :</strong> on doit pouvoir ajouter un second poste de cuisine sans modifier le code.</li>
+  <li><strong>Simplicité :</strong> l'application doit se lancer sans installer de serveur.</li>
+</ul>
+
+<h2 id="architecture">Architecture</h2>
+<figure class="wide">
+  <figcaption>Figure 1. Circulation des messages</figcaption>
+  <svg viewBox="0 0 760 230" role="img" aria-label="Le serveur envoie les bons dans la queue, la cuisine et le bar les traitent, puis publient les statuts dans le topic, que la salle reçoit" font-family="Segoe UI, system-ui, sans-serif" font-size="14" text-anchor="middle" fill="#1d2b2a">
+    <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 8 4 0 8z" fill="#14594f"/></marker></defs>
+    <g fill="#fff" stroke="#14594f" stroke-width="1.5">
+      <rect x="5" y="85" width="100" height="60" rx="6"/>
+      <rect x="155" y="85" width="140" height="60" rx="6" fill="#dcebe8"/>
+      <rect x="350" y="20" width="100" height="60" rx="6" fill="#fbe3cc"/>
+      <rect x="350" y="150" width="100" height="60" rx="6" fill="#d3e6f6"/>
+      <rect x="505" y="85" width="140" height="60" rx="6" fill="#dcebe8"/>
+      <rect x="690" y="85" width="65" height="60" rx="6"/>
+    </g>
+    <g stroke="#14594f" stroke-width="1.5" fill="none" marker-end="url(#a)">
+      <path d="M105 115H153"/><path d="M295 105 348 60"/><path d="M295 125 348 170"/>
+      <path d="M450 60 503 105"/><path d="M450 170 503 125"/><path d="M645 115H688"/>
+    </g>
+    <text x="55" y="120">Serveur</text>
+    <text x="225" y="111" font-weight="600">Queue</text><text x="225" y="130" font-size="13">restaurant.bons</text>
+    <text x="400" y="55">Cuisine</text><text x="400" y="185">Bar</text>
+    <text x="575" y="111" font-weight="600">Topic</text><text x="575" y="130" font-size="13">restaurant.statuts</text>
+    <text x="722" y="120">Salle</text>
+  </svg>
+</figure>
+<div class="wide"><table>
+  <caption>Tableau 2. Rôle des classes principales</caption>
+  <tr><th>Classe</th><th>Rôle</th></tr>
+  <tr><td><code>OrderService</code></td><td>Découpe la commande et envoie les bons (producteur)</td></tr>
+  <tr><td><code>StationWorker</code></td><td>Prépare les bons d'un poste (consommateur)</td></tr>
+  <tr><td><code>OrderTracker</code></td><td>Suit les statuts et détecte les commandes complètes (abonné)</td></tr>
+  <tr><td><code>EmbeddedBroker</code></td><td>Démarre et configure ActiveMQ</td></tr>
+  <tr><td><code>JmsConfig</code></td><td>Regroupe les noms des destinations et les réglages de connexion</td></tr>
+  <tr><td><code>WebServer</code></td><td>Sert les pages web et relie le navigateur à JMS</td></tr>
+</table></div>
+
+<h2 id="cycle">Cycle de vie d'une commande</h2>
+<ol>
+  <li>Le serveur valide la commande de la table 4 : deux pizzas et deux jus.</li>
+  <li><code>OrderService</code> crée un bon pour la cuisine et un pour le bar, puis les envoie dans une même transaction.</li>
+  <li>Le broker conserve les bons jusqu'à ce que les postes les demandent.</li>
+  <li>Chaque poste reçoit son bon, publie <code>EN_PREPARATION</code>, prépare, puis publie <code>PRETE</code>.</li>
+  <li>Le poste valide la transaction : le bon quitte définitivement la file.</li>
+  <li>Lorsque les deux postes ont terminé, <code>OrderTracker</code> signale que la commande est complète.</li>
+</ol>
+<p>Ces étapes peuvent être observées dans la <a href="/">simulation</a>.</p>
+
+<h2 id="choix">Choix techniques</h2>
+<div class="wide"><table>
+  <caption>Tableau 3. Technologies retenues</caption>
+  <tr><th>Technologie</th><th>Raison du choix</th></tr>
+  <tr><td>Java 17</td><td>Version à support long, avec des <code>record</code> qui simplifient les classes de données</td></tr>
+  <tr><td>JMS 1.1 et ActiveMQ 5.17</td><td>API standard et broker libre, qui peut être intégré au programme</td></tr>
+  <tr><td>JSON avec Jackson</td><td>Messages lisibles, sans les risques de la sérialisation Java</td></tr>
+  <tr><td><code>HttpServer</code> du JDK</td><td>Suffisant pour une démonstration, sans bibliothèque supplémentaire</td></tr>
+  <tr><td>HTML, CSS et JavaScript</td><td>Aucun outil à installer pour l'interface</td></tr>
+  <tr><td>Maven et JUnit 5</td><td>Gestion des dépendances et tests automatiques</td></tr>
+</table></div>
+<p>La conception reprend plusieurs modèles décrits par Hohpe et Woolf [2] : le découpage d'un message (<em>Splitter</em>), les consommateurs concurrents (<em>Competing Consumers</em>), le consommateur sélectif (<em>Selective Consumer</em>), le regroupement (<em>Aggregator</em>) et le canal des messages en échec (<em>Dead Letter Channel</em>).</p>
+
+<h2 id="fiabilite">Fiabilité</h2>
+<h3>Arrêt d'un poste</h3>
+<p>Si un poste s'arrête avant la validation, la transaction est annulée. Le broker remet le bon dans la file et un autre poste, ou le même après redémarrage, le reprend.</p>
+<h3>Message illisible</h3>
+<p>Après un premier échec, le message est présenté deux fois de plus. S'il échoue encore, il rejoint la file des messages en échec et les bons suivants sont traités normalement.</p>
+<h3>Livraison au moins une fois</h3>
+<p>Un poste peut s'arrêter après avoir publié <code>PRETE</code>, mais avant d'avoir validé le bon. Celui-ci est alors préparé une seconde fois. Le système garantit donc qu'un bon est traité au moins une fois, et non exactement une fois.</p>
+
+<h2 id="tests">Validation</h2>
+<p>Les tests automatiques se lancent avec <code>mvn test</code>. Ils utilisent un véritable broker en mémoire.</p>
+<div class="wide"><table>
+  <caption>Tableau 4. Principaux comportements vérifiés</caption>
+  <tr><th>Situation</th><th>Résultat attendu</th></tr>
+  <tr><td>La cuisine n'a pas terminé</td><td>La commande n'est pas déclarée complète</td></tr>
+  <tr><td>Une commande urgente arrive en dernier</td><td>Elle est préparée en premier</td></tr>
+  <tr><td>Un poste s'arrête en pleine préparation</td><td>Le bon est repris</td></tr>
+  <tr><td>La cuisine tombe en panne cinq fois de suite</td><td>Le bon finit par être préparé</td></tr>
+  <tr><td>Un message est illisible</td><td>Il rejoint la file des messages en échec</td></tr>
+  <tr><td>Une commande est vide ou incorrecte</td><td>Elle est refusée</td></tr>
+</table></div>
+
+<h2 id="limites">Limites et perspectives</h2>
+<ul>
+  <li>Le mode web garde tout en mémoire : les commandes disparaissent à l'arrêt du programme. Le mode <code>broker</code>, lui, enregistre les bons sur disque.</li>
+  <li>La préparation est simulée par une attente de 6 secondes en cuisine et de 3 secondes au bar.</li>
+  <li>L'animation ralentit légèrement les passages rapides, afin que chaque étape reste visible.</li>
+  <li>Il n'existe ni comptes utilisateurs, ni chiffrement des échanges. L'application reste donc limitée à un usage local.</li>
+</ul>
+<p>Le projet pourrait être prolongé par une base de données pour l'historique, une authentification des postes et un abonnement durable pour la salle.</p>
+
+<h2 id="conclusion">Conclusion</h2>
+<p>La messagerie asynchrone répond à la problématique posée. Le serveur, la cuisine, le bar et la salle travaillent chacun à leur rythme et ne dépendent que du broker. La file répartit les bons, le topic diffuse les annonces, et les transactions évitent de perdre une commande lorsqu'un poste s'arrête. La contrepartie est un composant central supplémentaire, le broker, dont dépend tout le système.</p>
+
+<h2 id="references">Références</h2>
+<ol>
+  <li>Sun Microsystems, <em>Java Message Service Specification, version 1.1</em>, JSR 914, 2002.</li>
+  <li>G. Hohpe et B. Woolf, <em>Enterprise Integration Patterns</em>, Addison-Wesley, 2003.</li>
+  <li>Apache Software Foundation, documentation d'ActiveMQ Classic, <a href="https://activemq.apache.org/">activemq.apache.org</a>.</li>
+  <li>T. Bray, <em>The JavaScript Object Notation (JSON) Data Interchange Format</em>, RFC 8259, IETF, 2017.</li>
+</ol>
+</article>
+</div>
+<script>
+document.querySelectorAll('article h2').forEach(title => {
+  const link = document.createElement('a');
+  link.href = '#' + title.id;
+  link.textContent = title.textContent;
+  const row = document.createElement('li');
+  row.append(link);
+  document.getElementById('toc').append(row);
+});
+</script>
+</body>
+</html>

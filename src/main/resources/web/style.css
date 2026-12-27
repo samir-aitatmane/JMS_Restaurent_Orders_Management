@@ -1,0 +1,18 @@
+/* Couleurs, en-tête et règles communes aux trois pages */
+:root {
+  --bg: #e9edec; --panel: #fff; --ink: #1d2b2a; --muted: #566765; --line: #cbd4d2;
+  --accent: #14594f; --urgent: #b3261e; --wait: #5d6b69; --work: #8a5300; --ready: #1b6e3c;
+  --kitchen: #fbe3cc; --bar: #d3e6f6;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+       font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+header { background: var(--accent); color: #fff; padding: 12px 24px; display: flex;
+         flex-wrap: wrap; align-items: center; gap: 8px 32px; }
+header strong { font-size: 18px; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; }
+nav a { color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 6px; }
+nav a:hover { background: rgba(255, 255, 255, .15); }
+nav a[aria-current] { background: #fff; color: var(--accent); font-weight: 600; }
+:focus-visible { outline: 3px solid #e0a100; outline-offset: 2px; }
+[hidden] { display: none !important; }

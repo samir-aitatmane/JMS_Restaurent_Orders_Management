@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prise de commande</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 24px; padding: 24px;
+         align-items: start; }
+  h1, h2 { font-size: 17px; margin: 0 0 12px; }
+  form { background: var(--panel); border-radius: 8px; padding: 20px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #table { width: 80px; padding: 8px; font: inherit; border: 1px solid var(--line);
+           border-radius: 6px; }
+  fieldset { border: 0; padding: 0; margin: 18px 0 0; }
+  legend { font-weight: 600; padding: 0 0 4px; }
+  .item { padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .price { color: var(--muted); font-size: 14px; }
+  .qty { display: flex; align-items: center; gap: 4px; }
+  .qty output { width: 24px; text-align: center; font-variant-numeric: tabular-nums; }
+  button { font: inherit; cursor: pointer; border-radius: 6px; }
+  .qty button { width: 34px; height: 34px; border: 1px solid var(--line); background: #fff; }
+  .urgent { display: flex; gap: 8px; align-items: center; margin: 18px 0; }
+  .urgent input { width: 18px; height: 18px; accent-color: var(--urgent); }
+  .main { width: 100%; padding: 11px; border: 0; background: var(--accent); color: #fff;
+          font-weight: 600; }
+  .main:disabled { background: #7f918e; cursor: not-allowed; }
+  #message { min-height: 24px; margin: 10px 0 0; font-size: 14px; }
+  #message.error, #offline { color: var(--urgent); }
+  #offline { font-weight: 600; margin: 0 0 12px; }
+  .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .column h2 { border-bottom: 4px solid currentColor; padding-bottom: 6px; }
+  .c-wait h2 { color: var(--wait); } .c-work h2 { color: var(--work); }
+  .c-ready h2 { color: var(--ready); }
+  .empty { color: var(--muted); font-size: 14px; }
+  .ticket { background: var(--panel); border-radius: 4px; padding: 14px; margin-bottom: 14px; }
+  .ticket h3 { margin: 0; font-size: 18px; }
+  .tag { background: var(--urgent); color: #fff; font-size: 13px; font-weight: 600;
+         padding: 2px 8px; border-radius: 4px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .station { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  .station strong { font-size: 14px; }
+  .state { font-size: 14px; font-weight: 600; }
+  .RECUE { color: var(--wait); } .EN_PREPARATION { color: var(--work); }
+  .PRETE { color: var(--ready); }
+  .station ul { list-style: none; margin: 2px 0 0; padding: 0; }
+  .serve { width: 100%; margin-top: 12px; padding: 9px; background: #fff;
+           border: 1px solid var(--ready); color: var(--ready); font-weight: 600; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 16px; } }
+  @media (max-width: 640px) { .board { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <strong>Commandes du restaurant</strong>
+  <nav aria-label="Pages">
+    <a href="/">Simulation</a>
+    <a href="/commandes" aria-current="page">Prise de commande</a>
+    <a href="/documentation">Documentation</a>
+  </nav>
+</header>
+<main>
+  <form id="form">
+    <h1>Nouvelle commande</h1>
+    <div class="row">
+      <label for="table">Numéro de table</label>
+      <input id="table" type="number" min="1" max="999" value="1" required>
+    </div>
+    <div id="menu"></div>
+    <label class="urgent"><input id="urgent" type="checkbox"> Commande urgente</label>
+    <button class="main" id="submit" disabled>Choisissez un article</button>
+    <p id="message" role="status"></p>
+  </form>
+  <section>
+    <p id="offline" role="alert" hidden>Connexion perdue : vérifiez que le programme tourne toujours.</p>
+    <div class="board">
+      <div class="column c-wait"><h2>En attente</h2><div id="wait"></div></div>
+      <div class="column c-work"><h2>En préparation</h2><div id="work"></div></div>
+      <div class="column c-ready"><h2>À servir</h2><div id="ready"></div></div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const STATIONS = { CUISINE: 'Cuisine', BAR: 'Bar' };
+const STATES = { RECUE: 'En attente', EN_PREPARATION: 'En préparation', PRETE: 'Prêt' };
+const euros = n => n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const cart = {};
+let menu = [];
+let lastBoard = '';
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error);
+  return body;
+}
+
+function drawMenu() {
+  for (const [code, name] of Object.entries(STATIONS)) {
+    const group = el('fieldset');
+    group.append(el('legend', '', name));
+    for (const item of menu.filter(i => i.station === code)) {
+      const row = el('div', 'row item');
+      const label = el('div', '', item.label);
+      label.append(el('div', 'price', euros(item.price)));
+      const qty = el('div', 'qty');
+      const count = el('output', '', '0');
+      const change = (sign, step, verb) => {
+        const button = el('button', '', sign);
+        button.type = 'button';
+        button.setAttribute('aria-label', verb + ' ' + item.label);
+        button.onclick = () => {
+          cart[item.code] = Math.min(99, Math.max(0, (cart[item.code] || 0) + step));
+          count.textContent = cart[item.code];
+          drawTotal();
+        };
+        return button;
+      };
+      qty.append(change('−', -1, 'Retirer'), count, change('+', 1, 'Ajouter'));
+      row.append(label, qty);
+      group.append(row);
+    }
+    $('menu').append(group);
+  }
+}
+
+function drawTotal() {
+  const total = menu.reduce((sum, i) => sum + i.price * (cart[i.code] || 0), 0);
+  $('submit').disabled = total === 0;
+  $('submit').textContent = total ? 'Envoyer la commande, ' + euros(total) : 'Choisissez un article';
+}
+
+function resetCart() {
+  Object.keys(cart).forEach(code => delete cart[code]);
+  document.querySelectorAll('.qty output').forEach(o => o.textContent = '0');
+  $('urgent').checked = false;
+  drawTotal();
+}
+
+function say(text, isError) {
+  $('message').textContent = text;
+  $('message').className = isError ? 'error' : '';
+}
+
+function ticket(order, column) {
+  const card = el('article', 'ticket');
+  const head = el('div', 'row');
+  head.append(el('h3', '', 'Table ' + order.table));
+  if (order.urgent) head.append(el('span', 'tag', 'Urgent'));
+  const time = new Date(order.placedAt)
+    .toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  card.append(head, el('div', 'meta', time + ', n° ' + order.id + ', ' + euros(order.total)));
+  for (const [code, state] of Object.entries(order.stations)) {
+    const part = el('div', 'station');
+    const title = el('div', 'row');
+    title.append(el('strong', '', STATIONS[code]), el('span', 'state ' + state, STATES[state]));
+    const list = el('ul');
+    order.lines.filter(l => l.station === code)
+      .forEach(l => list.append(el('li', '', l.quantity + ' × ' + l.label)));
+    part.append(title, list);
+    card.append(part);
+  }
+  if (column === 'ready') {
+    const button = el('button', 'serve', 'Marquer comme servie');
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await api('/api/orders/' + order.id, { method: 'DELETE' }); } catch (e) { /* refresh() signale la coupure */ }
+      refresh();
+    };
+    card.append(button);
+  }
+  return card;
+}
+
+function columnOf(order) {
+  const states = Object.values(order.stations);
+  if (states.every(s => s === 'PRETE')) return 'ready';
+  return states.every(s => s === 'RECUE') ? 'wait' : 'work';
+}
+
+async function refresh() {
+  try {
+    const orders = await api('/api/orders');
+    $('offline').hidden = true;
+    const current = JSON.stringify(orders);
+    if (current === lastBoard) return;
+    lastBoard = current;
+    const columns = { wait: [], work: [], ready: [] };
+    for (const order of orders) {
+      const column = columnOf(order);
+      columns[column].push(ticket(order, column));
+    }
+    for (const [id, cards] of Object.entries(columns)) {
+      $(id).replaceChildren(...(cards.length ? cards : [el('p', 'empty', 'Aucune commande')]));
+    }
+  } catch (e) {
+    $('offline').hidden = false;
+  }
+}
+
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  const table = Number($('table').value);
+  const lines = Object.entries(cart).filter(([, q]) => q > 0)
+    .map(([item, quantity]) => ({ item, quantity }));
+  $('submit').disabled = true;
+  try {
+    await api('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ table, urgent: $('urgent').checked, lines })
+    });
+    say('Commande de la table ' + table + ' envoyée.');
+    resetCart();
+    refresh();
+  } catch (e) {
+    say('Commande non envoyée : ' + e.message, true);
+    drawTotal();
+  }
+};
+
+(async () => {
+  try {
+    menu = await api('/api/menu');
+    drawMenu();
+  } catch (e) {
+    say('Menu indisponible : rechargez la page.', true);
+  }
+  refresh();
+  setInterval(refresh, 1000);
+})();
+</script>
+</body>
+</html>
